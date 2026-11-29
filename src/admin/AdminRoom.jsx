@@ -3956,7 +3956,12 @@ function getNewsroomAction(
     action ===
       'update'
   ) {
-    return 'update'
+    // Normalize legacy pending TPS UPDATE cards into the regular NEW
+    // review interface. Their server queue IDs remain intact for auditing.
+    return isTpsNewsroomRecord(record) &&
+      record?.policeRemovalAcknowledgement !== true
+      ? 'new'
+      : 'update'
   }
 
 

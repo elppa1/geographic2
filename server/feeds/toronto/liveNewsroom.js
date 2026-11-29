@@ -2248,10 +2248,9 @@ async function observeRecord({
     if (
       !existing
     ) {
-      action =
-        ordinaryPoliceRelease && previousPublicCaseReleases.length > 0
-          ? 'update'
-          : 'new'
+      // TPS replacement bulletins use the ordinary NEW approval queue.
+      // Retirement acknowledgements are queued separately after archiving.
+      action = 'new'
     }
     else if (
       sourceKey ===
@@ -2354,9 +2353,9 @@ async function observeRecord({
       previousPublicCaseReleases.length > 0 &&
       !publishedTpsOfficialRelease(record)
     ) {
-      // A newer official release is editorial work even when the TPS email
-      // has a different externalId or the earlier source was unpublished.
-      action = 'update'
+      // The old public release is retired separately. The replacement goes
+      // through exactly the same manual approval as any NEW TPS bulletin.
+      action = 'new'
     }
     else if (
       previousFingerprint !==
@@ -2372,6 +2371,14 @@ async function observeRecord({
       action =
         'seen'
     }
+  }
+
+
+  // Invariant: every ordinary TPS bulletin, including a new suspect,
+  // photograph, arrest, charge or fatal escalation, awaits normal NEW
+  // approval. Only the specific FOUND/LOCATED resolution path is automatic.
+  if (ordinaryPoliceRelease && action === 'update') {
+    action = 'new'
   }
 
 
