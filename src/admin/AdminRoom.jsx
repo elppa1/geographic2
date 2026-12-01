@@ -11055,6 +11055,10 @@ function AdminRoom() {
       )
 
 
+      // Persistent TPS queue is authoritative for server-backed cards.
+      const pendingTpsIds = new Set(incoming.filter(isTpsNewsroomRecord).map(r=>r.serverQueueId || r.id))
+      nextTorontoReview = nextTorontoReview.filter(r=>!isTpsNewsroomRecord(r) || !r.serverQueueId || pendingTpsIds.has(r.serverQueueId))
+
       // Prune only stale local TPS review cards; NEVER touch public records.
       // The later release must already be approved and have a comparable date.
       nextTorontoReview = nextTorontoReview.filter((review) => {
@@ -11116,7 +11120,7 @@ function AdminRoom() {
           if (
             isTpsNewsroomRecord(
               serverRecord
-            ) &&
+            ) && serverRecord.resolutionReason !== 'police-auto-arrest-update' &&
             (
               hasProcessedTpsVersion(
                 serverRecord

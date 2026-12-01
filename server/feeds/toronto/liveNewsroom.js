@@ -985,9 +985,17 @@ async function ensureLoaded() {
     await persistStore()
   }
 
+  // Preserve the complete pre-repair document locally before reconciling.
+  if (Object.keys(store.publishedNews || {}).length) {
+    const backupPath = STORE_PATH + '.pre-tps-case-audit.json'
+    try { await writeFile(backupPath, JSON.stringify(store,null,2), {encoding:'utf8',flag:'wx'}) }
+    catch (error) { if (error?.code !== 'EEXIST') throw error }
+  }
+
   // One-time catch-up for LOCATED / FOUND notices processed by an older
   // server version that marked source history resolved but left the public
   // Police pin active.
+  if (reconcileTpsCases()) await persistStore()
   await reconcilePublishedPoliceMissingPersonResolutions()
 
   // Remove only synthetic pending arrest-story cards created by the
@@ -1002,7 +1010,7 @@ async function ensureLoaded() {
 
   // Catch up TPS arrest / custody updates that were already observed but
   // never produced a RESOLVE card for an active wanted / suspect-sought pin.
-  await reconcilePublishedPoliceWantedSuspectResolutions()
+  if (reconcileTpsCases()) await persistStore()
 
   // One-time catch-up for existing excluded Fire newsroom cards and live pins.
   // Safe to repeat after restart; already processed records remain untouched.
@@ -1788,7 +1796,8 @@ function tpsReleaseDateMs(record) {
 }
 
 function tpsCaseKey(record) {
-  return normalizePoliceCaseNumber(policeCaseNumberFromRecord(record))
+  const key = normalizePoliceCaseNumber(policeCaseNumberFromRecord(record))
+  return /^\d{6,16}$/.test(key) ? key : ''
 }
 
 function isTpsPublishedRecord(record) {
@@ -1803,27 +1812,25 @@ function isTpsPublishedRecord(record) {
 function laterPublishedTpsCaseRelease(record) {
   const caseKey = tpsCaseKey(record)
   const incomingDate = tpsReleaseDateMs(record)
-  if (!caseKey || incomingDate === null) return null
+  if (!caseKey) return null
   return Object.values(store.publishedNews || {}).find((published) =>
     published?.active !== false &&
     isTpsPublishedRecord(published) &&
     tpsCaseKey(published) === caseKey &&
-    tpsReleaseDateMs(published) !== null &&
-    tpsReleaseDateMs(published) > incomingDate
+    compareTpsRelease(published,record) > 0
   ) || null
 }
 
 function laterPendingTpsCaseRelease(record) {
   const caseKey = tpsCaseKey(record)
   const incomingDate = tpsReleaseDateMs(record)
-  if (!caseKey || incomingDate === null) return null
+  if (!caseKey) return null
   return store.events.find((event) =>
     event.sourceKey === 'police' &&
     event.status === 'pending' &&
     event.newsroomAction !== 'resolve' &&
     tpsCaseKey(event) === caseKey &&
-    tpsReleaseDateMs(event) !== null &&
-    tpsReleaseDateMs(event) > incomingDate
+    compareTpsRelease(event,record) > 0
   ) || null
 }
 
@@ -1853,12 +1860,92 @@ function tpsOfficialReleaseUrl(record) {
 
 // Distinct release URLs are a safer identity when TPS has no reliable
 // broadcast timestamp. The mere arrival of another email is never proof.
+// Official timestamps take precedence; release numbers break ties or fill missing dates.
+function compareTpsRelease(a, b) {
+  const x = tpsReleaseDateMs(a), y = tpsReleaseDateMs(b)
+  if (x !== null && y !== null && x !== y) return Math.sign(x-y)
+  const u = Number(tpsOfficialReleaseUrl(a)), v = Number(tpsOfficialReleaseUrl(b))
+  return u && v ? Math.sign(u-v) : 0
+}
+
+function tpsAutoUpdate(record) {
+  return policeRecordIsWantedSuspectArrestResolution(record) ||
+    /judicial authori[sz]ation.{0,80}expired|photograph.{0,100}no longer be published/i.test(cleanText(record?.tpsReleaseTitle || record?.title))
+}
+
+function tpsClearPhotos(record) {
+  return {...record, imageUrl: '', imageUrls: [], photoUrl: '', photoUrls: [], image: '', thumbnailUrl: ''}
+}
+
+// Reconcile the authoritative persisted store, including previously queued updates.
+// No network calls or geocoding; preserve existing pin coordinates.
+function reconcileTpsCases() {
+  const groups = new Map()
+  for (const [key, record] of Object.entries(store.publishedNews || {})) {
+    const c = tpsCaseKey(record)
+    if (!c || !isTpsPublishedRecord(record)) continue
+    if (!groups.has(c)) groups.set(c, [])
+    groups.get(c).push({key, record})
+  }
+  let changed = 0
+  const now = new Date().toISOString()
+  const archive = (item, reason) => {
+    store.publishedNews[item.key] = {...item.record, active:false, archivedAt:now, archiveReason:reason, serverUpdatedAt:now}
+    changed++
+    console.log('TPS CASE AUDIT', tpsCaseKey(item.record), 'archive', item.record.externalId, reason)
+  }
+  const close = (e, outcome) => { e.status='acked'; e.reviewStatus='acked'; e.outcome=outcome; e.ackedAt=now; changed++ }
+  for (const [c, items] of groups) {
+    const active = items.filter(x => x.record.active !== false).sort((a,b)=>compareTpsRelease(b.record,a.record))
+    const retired = items.filter(x => x.record.archiveReason === 'superseded-by-pending-tps-release').sort((a,b)=>compareTpsRelease(b.record,a.record))
+    const keep = active[0] || retired[0]
+    if (!keep) continue
+    for (const item of active.slice(1)) {
+      if (compareTpsRelease(keep.record,item.record)>0 || sameTpsOfficialRelease(keep.record,item.record)) archive(item,'superseded-by-newer-tps-case-release')
+      else console.warn('TPS CASE AUDIT ambiguous duplicate', c, keep.record.externalId,item.record.externalId)
+    }
+    const pending = store.events.filter(e=>e.sourceKey==='police' && e.status==='pending' && e.newsroomAction!=='resolve' && tpsCaseKey(e)===c).sort((a,b)=>compareTpsRelease(b,a))
+    const latest = pending[0]
+    if (!latest) continue
+    if (compareTpsRelease(latest,keep.record)<=0) {
+      for (const e of pending) if (compareTpsRelease(keep.record,e)>0 || sameTpsOfficialRelease(keep.record,e)) close(e,'superseded-by-newer-published-tps-release')
+      continue
+    }
+    const found = policeRecordIsMissingPersonResolution({record:latest,rawAction:''}) && policeRecordIsMissingOrElopeePerson(keep.record)
+    if (found || tpsAutoUpdate(latest)) {
+      const prior = keep.record
+      const bulletin = latest.incomingRecord || latest
+      const next = tpsClearPhotos({...prior,...stripPublishedWorkflowFields(bulletin),id:prior.id,externalId:prior.externalId,
+        longitude:prior.longitude,latitude:prior.latitude,searchedLongitude:prior.searchedLongitude,searchedLatitude:prior.searchedLatitude,
+        pinPositionMode:prior.pinPositionMode,location:prior.location,intersection:prior.intersection,
+        active:!found,resolved:found || bulletin.tpsSuspectStillWanted===false,serverUpdatedAt:now,updatedAt:now,
+        archiveReason:found?'police-missing-person-located':'',archivedAt:found?now:'',
+        ...(found?{category:'found',resolutionReason:'police-missing-person-located',resolvedAt:now}:{})})
+      store.publishedNews[keep.key]=next
+      if (/judicial authori[sz]ation.{0,80}expired|photograph.{0,100}no longer be published/i.test(cleanText(bulletin.tpsReleaseTitle || bulletin.title))) {
+        for (const item of items) if (item.key !== keep.key) store.publishedNews[item.key]=tpsClearPhotos(store.publishedNews[item.key])
+        for (const e of store.events) if (e.sourceKey==='police' && tpsCaseKey(e)===c && compareTpsRelease(e,bulletin)<=0) {
+          Object.assign(e,tpsClearPhotos(e)); e.previousRecord=null; if(e.incomingRecord)e.incomingRecord=tpsClearPhotos(e.incomingRecord); if(e.sourceSnapshot)e.sourceSnapshot=tpsClearPhotos(e.sourceSnapshot)
+        }
+      }
+      if(found) {
+        close(latest,'auto-located-published')
+        store.sources.police[prior.externalId] = {...next,published:true,lastEditorialAction:'auto-located-published',lastEditorialActionAt:now}
+      }
+      else {latest.newsroomAction='resolve';latest.policeRemovalAcknowledgement=true;latest.resolutionReason='police-auto-arrest-update';latest.imageUrl='';latest.imageUrls=[];latest.previousRecord=null;latest.incomingRecord=tpsClearPhotos(bulletin);latest.sourceSnapshot=tpsClearPhotos(latest.sourceSnapshot || {});changed++}
+      console.log('TPS CASE AUDIT',c,'auto update',tpsOfficialReleaseUrl(bulletin))
+    } else if (keep.record.active !== false) archive(keep,'superseded-by-pending-tps-release')
+    for (const e of pending.slice(1)) if(compareTpsRelease(latest,e)>0) close(e,'superseded-by-newer-tps-release')
+  }
+  return changed
+}
+
 function distinctTpsBulletin(incoming, prior) {
   const incomingCase = tpsCaseKey(incoming)
   if (!incomingCase || incomingCase !== tpsCaseKey(prior)) return false
   const newUrl = tpsOfficialReleaseUrl(incoming)
   const oldUrl = tpsOfficialReleaseUrl(prior)
-  if (newUrl && oldUrl && newUrl !== oldUrl) return true
+  if (newUrl && oldUrl && newUrl !== oldUrl) return compareTpsRelease(incoming, prior) > 0
   const newDate = tpsReleaseDateMs(incoming)
   const oldDate = tpsReleaseDateMs(prior)
   if (newDate !== null && oldDate !== null && newDate > oldDate) return true
@@ -1880,7 +1967,7 @@ function sameTpsOfficialRelease(a, b) {
   const aUrl = tpsOfficialReleaseUrl(a)
   const bUrl = tpsOfficialReleaseUrl(b)
   if (aUrl && bUrl && aUrl !== bUrl) return false
-  if (aTime === null || bTime === null || aTime !== bTime) return false
+  if (!(aUrl && aUrl === bUrl) && (aTime === null || bTime === null || aTime !== bTime)) return false
   const aTitle = cleanText(a?.tpsReleaseTitle || a?.title).toLowerCase()
   const bTitle = cleanText(b?.tpsReleaseTitle || b?.title).toLowerCase()
   if (!aTitle || aTitle !== bTitle) return false
@@ -2012,7 +2099,7 @@ async function observeRecord({
     const caseId = tpsCaseKey(record)
     const resolvedSource = caseId && Object.values(store.sources.police || {}).find((candidate) =>
       candidate?.resolved === true &&
-      ['auto-located-no-new-story', 'auto-located-new-story-pending'].includes(cleanText(candidate?.lastEditorialAction)) &&
+      ['auto-located-no-new-story', 'auto-located-new-story-pending', 'auto-located-published'].includes(cleanText(candidate?.lastEditorialAction)) &&
       tpsCaseKey(candidate) === caseId &&
       (tpsReleaseDateMs(candidate) === null ||
        tpsReleaseDateMs(record) === null ||
@@ -2910,7 +2997,7 @@ function policeRecordIsMissingPersonResolution({
     category ===
       'missing_person' ||
     category ===
-      'missing' ||
+      'missing' || category === 'elopee' || /\belopee\b/i.test(text) ||
     /\bmissing\s+(?:person|man|woman|boy|girl|child|teen|teenager|youth|adult|senior)\b/i
       .test(
         text
@@ -3560,7 +3647,7 @@ async function archivePublishedPoliceMissingPersonPin(
 
     record: {
       ...publishedRecord,
-      ...record,
+      ...tpsClearPhotos(record),
 
       id:
         publishedRecord.id ||
@@ -4096,6 +4183,22 @@ export async function queueLiveNewsroomRecord({
       'police'
 
 
+  if (isPolice) {
+    await ensureLoaded()
+    const c = tpsCaseKey(record)
+    const priorDecisions = store.events.filter(e=>e.sourceKey==='police' && e.newsroomAction!=='resolve' && c && tpsCaseKey(e)===c)
+    if (priorDecisions.some(e=>compareTpsRelease(e,record)>0)) return {action:'seen',record}
+    const history = Object.values(store.publishedNews || {}).filter(r=>c && isTpsPublishedRecord(r) && tpsCaseKey(r)===c)
+    if (history.some(r=>compareTpsRelease(r,record)>0 || sameTpsOfficialRelease(r,record))) return {action:'seen',record}
+    if (history.some(r=>tpsOfficialReleaseUrl(r) && tpsOfficialReleaseUrl(r)===tpsOfficialReleaseUrl(record) && tpsAutoUpdate(record) && cleanText(r.tpsReleaseTitle || r.title)===cleanText(record.tpsReleaseTitle || record.title))) return {action:'seen',record}
+    const target = history.find(r=>(r.active!==false || r.archiveReason==='superseded-by-pending-tps-release') && compareTpsRelease(record,r)>0)
+    if (target && (tpsAutoUpdate(record) || (policeRecordIsMissingPersonResolution({record,rawAction}) && policeRecordIsMissingOrElopeePerson(target)))) {
+      await addEvent({sourceKey:'police',action:'new',record})
+      if (reconcileTpsCases()) await persistStore()
+      return {action:'resolve',record}
+    }
+  }
+
   const isMissingPersonResolution =
     isPolice &&
     policeRecordIsMissingPersonResolution({
@@ -4235,174 +4338,6 @@ export async function queueLiveNewsroomRecord({
     return {
       action: priorPublic ? 'resolve' : 'new',
       record: priorPublic ? store.sources.police[priorPublic.externalId] : record,
-    }
-  }
-
-
-  const isWantedSuspectArrestResolution =
-    isPolice &&
-    policeRecordIsWantedSuspectArrestResolution(
-      record
-    )
-
-
-  if (
-    isWantedSuspectArrestResolution &&
-    // Only resolve a wanted pin if TPS explicitly confirms that no suspect
-    // remains wanted in this release. Older stored releases without that
-    // metadata remain pending editorial review rather than guessing.
-    record?.tpsSuspectStillWanted === false
-  ) {
-    await ensureLoaded()
-
-
-    const target =
-      findPoliceWantedSuspectResolutionTarget(
-        record
-      )
-
-
-    if (
-      target
-    ) {
-      const incomingExternalId =
-        cleanText(
-          record?.externalId
-        )
-
-
-      const resolvedAt =
-        cleanText(
-          record?.resolvedAt
-        ) ||
-        new Date()
-          .toISOString()
-
-
-      const resolutionRecord = {
-        ...target,
-        ...record,
-
-        externalId:
-          target.externalId,
-
-        caseNumber:
-          policeCaseNumberFromRecord(
-            record
-          ) ||
-          target.caseNumber ||
-          target.policeCaseNumber ||
-          '',
-
-        targetExternalId:
-          target.externalId,
-
-        targetId:
-          target.id ||
-          '',
-
-        resolutionNoticeExternalId:
-          incomingExternalId &&
-          incomingExternalId !==
-            target.externalId
-            ? incomingExternalId
-            : (
-                record?.resolutionNoticeExternalId ||
-                ''
-              ),
-
-        active:
-          false,
-
-        resolved:
-          true,
-
-        resolvedAt,
-
-        resolutionReason:
-          'police-wanted-suspect-arrested',
-      }
-
-
-      // FIRST create a durable approvable copy of the arrest bulletin.
-      // Never archive a WANTED pin if a source-identity collision, stale
-      // acknowledgement, or store write prevented the replacement from
-      // reaching the newsroom.
-      const storyResult = await queuePoliceWantedSuspectResolutionStory({
-        ...record,
-        targetExternalId: target.externalId,
-        resolutionNoticeExternalId:
-          incomingExternalId || record?.resolutionNoticeExternalId || '',
-      })
-      const arrestStory = buildPoliceWantedSuspectResolutionStoryRecord({
-        ...record,
-        targetExternalId: target.externalId,
-        resolutionNoticeExternalId:
-          incomingExternalId || record?.resolutionNoticeExternalId || '',
-      })
-      const companionIsPending = Boolean(arrestStory && store.events.some((event) =>
-        event.sourceKey === 'police' &&
-        event.status === 'pending' &&
-        event.newsroomAction !== 'resolve' &&
-        event.externalId === arrestStory.externalId
-      ))
-      const companionIsPublished = Boolean(arrestStory && publishedTpsOfficialRelease(record))
-      if (!companionIsPending && !companionIsPublished) {
-        console.warn('TPS WANTED ARREST: arrest story not pending/published; retaining wanted pin:',
-          policeCaseNumberFromRecord(record))
-        return { action: 'seen', record, companionStory: storyResult,
-          warning: 'arrest-story-not-queued-wanted-pin-preserved' }
-      }
-
-      await archivePublishedPoliceWantedSuspectPin({
-        target,
-        record: resolutionRecord,
-      })
-
-      const resolutionWasAcknowledged =
-        policeWantedSuspectResolutionWasAcknowledged(resolutionRecord)
-      const resolutionResult = resolutionWasAcknowledged
-        ? { action: 'seen', record: resolutionRecord }
-        : await observeRecord({
-            sourceKey, record: resolutionRecord, forceAction: 'resolve',
-          })
-
-      return { ...resolutionResult, companionStory: storyResult }
-    }
-
-
-    const existingResolution =
-      store.sources?.[
-        sourceKey
-      ]?.[
-        cleanText(
-          record?.externalId
-        )
-      ] ||
-      null
-
-
-    if (
-      existingResolution?.resolved ===
-        true &&
-      cleanText(
-        existingResolution?.resolutionReason
-      )
-        .toLowerCase() ===
-        'police-wanted-suspect-arrested'
-    ) {
-      // Older builds sometimes acknowledged the arrest but lost its
-      // separate approvable companion. Recheck the saved resolution;
-      // normal source editorial history still prevents rejected or
-      // already-approved companion releases from being requeued.
-      await queuePoliceWantedSuspectResolutionStory(existingResolution)
-      return {
-        action:
-          'seen',
-
-        record:
-          existingResolution,
-      }
     }
   }
 
@@ -6999,12 +6934,21 @@ async function upsertPublishedNewsRecord({
     null
 
 
-  store.publishedNews[
-    normalized.identity
-  ] =
-    normalized.record
-
-
+  if (isTpsPublishedRecord(normalized.record) && tpsCaseKey(normalized.record)) {
+    const newer = Object.values(store.publishedNews || {}).find(r=>isTpsPublishedRecord(r) && tpsCaseKey(r)===tpsCaseKey(normalized.record) && compareTpsRelease(r,normalized.record)>0)
+    const withdrawn = Object.values(store.publishedNews || {}).find(r=>isTpsPublishedRecord(r) && tpsCaseKey(r)===tpsCaseKey(normalized.record) && compareTpsRelease(r,normalized.record)>=0 && /judicial authori[sz]ation.{0,80}expired|photograph.{0,100}no longer be published/i.test(cleanText(r.tpsReleaseTitle || r.title)))
+    if (withdrawn) Object.assign(normalized.record,tpsClearPhotos(normalized.record))
+    const closed = Object.values(store.publishedNews || {}).find(r=>isTpsPublishedRecord(r) && tpsCaseKey(r)===tpsCaseKey(normalized.record) && r.resolved===true && r.archiveReason==='police-missing-person-located' && compareTpsRelease(r,normalized.record)>=0)
+    if (closed && policeRecordIsMissingOrElopeePerson(normalized.record)) { if(existing) return existing; normalized.record.active=false; normalized.record.archiveReason='superseded-by-newer-tps-case-release' }
+    if ((newer || laterPendingTpsCaseRelease(normalized.record)) && normalized.record.active) {
+      console.warn('TPS CASE AUDIT blocked stale publication',normalized.record.externalId)
+      if (existing) return existing
+      normalized.record.active=false
+      normalized.record.archiveReason='superseded-by-newer-tps-case-release'
+    }
+  }
+  store.publishedNews[normalized.identity] = normalized.record
+  if (isTpsPublishedRecord(normalized.record)) reconcileTpsCases()
   await persistStore()
 
 
@@ -7760,7 +7704,7 @@ async function getPublishedNewsRecords({
 
 
   await restoreIncorrectlyArchivedPoliceMissingPins()
-
+  if (reconcileTpsCases()) await persistStore()
 
   await expirePublishedNewsShelfLife()
 
@@ -7935,6 +7879,7 @@ async function readJsonBody(
 
 async function pendingEvents() {
   await ensureLoaded()
+  if (reconcileTpsCases()) await persistStore()
 
 
   const now =
@@ -7980,6 +7925,7 @@ async function pendingEvents() {
             'pending' ||
           event.sourceKey ===
             'fire' ||
+          event.resolutionReason === 'police-auto-arrest-update' ||
           newsRecordIsCurrent(
             event
           )
@@ -8209,7 +8155,7 @@ async function acknowledgeEvents({
           ))
 
         if (
-          current && currentIsAcknowledgedRelease
+          current && currentIsAcknowledgedRelease && event.resolutionReason !== 'police-auto-arrest-update'
         ) {
           if (
             approved

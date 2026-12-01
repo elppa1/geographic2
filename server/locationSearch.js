@@ -468,6 +468,8 @@ function cleanIntersectionStreet(
     ''
   )
     .trim()
+    .replace(/\btretheway\b/gi, 'Trethewey')
+    .replace(/^martin grove$/i, 'Martin Grove Road')
     .replace(
       /\s+/g,
       ' '
@@ -2864,119 +2866,20 @@ export function locationSearchApi() {
                 []
 
 
-              // --------------------------------------------------
-              // 1. ARCGIS WORLD GEOCODER (STRICT STREETINT ONLY)
-              // --------------------------------------------------
-              // Fast provider first. City GIS often times out; don't hold
-              // the entire lookup hostage to it before trying other sources.
+              // Run independently verified providers concurrently within the client budget.
+              const deadline = Date.now() + 7500
+              const providers = [
+                () => searchArcgisVerifiedIntersection({streetA,streetB,deadline}),
+                () => searchHostedTorontoIntersection({streetA,streetB,deadline}),
+                () => searchTorontoIntersection({streetA,streetB,deadline}),
+                () => searchOverpassIntersection({streetA,streetB,west:searchOptions.west,north:searchOptions.north,east:searchOptions.east,south:searchOptions.south,deadline}),
+              ]
               try {
-                const deadline = Date.now() + 6000
-                elements = await waitForSearch({
-                  promise: searchArcgisVerifiedIntersection({streetA,streetB,deadline}),
-                  deadline, signal: requestController.signal,
-                })
-              } catch (error) {
-                if (error?.name === 'AbortError') throw error
-                console.warn('LOCATION SEARCH · VERIFIED ARCGIS FAILED:', String(error?.message || error))
-              }
-
-              // --------------------------------------------------
-              // 2. TORONTO CENTRELINE HOSTED COPY (VERIFIED GEOMETRY)
-              // --------------------------------------------------
-              if (elements.length === 0) {
-                try {
-                  const deadline = Date.now() + 6500
-                  elements = await waitForSearch({
-                    promise: searchHostedTorontoIntersection({streetA,streetB,deadline}),
-                    deadline, signal: requestController.signal,
-                  })
-                } catch (error) {
-                  if (error?.name === 'AbortError') throw error
-                  console.warn('LOCATION SEARCH · HOSTED TORONTO INTERSECTION FAILED:', String(error?.message || error))
-                }
-              }
-
-              // --------------------------------------------------
-              // 3. TORONTO OFFICIAL GIS (STRICT VERIFIED INTERSECTION)
-              // --------------------------------------------------
-              if (elements.length === 0) {
-                try {
-                  const deadline = Date.now() + 6500
-                  elements = await waitForSearch({
-                    promise: searchTorontoIntersection({streetA,streetB,deadline}),
-                    deadline, signal: requestController.signal,
-                  })
-                } catch (error) {
-                  if (error?.name === 'AbortError') throw error
-                  console.warn('LOCATION SEARCH · TORONTO INTERSECTION FAILED:', String(error?.message || error))
-                }
-              }
-
-              // --------------------------------------------------
-              // 4. OVERPASS VERIFIED CROSSING GEOMETRY FALLBACK
-              // --------------------------------------------------
-
-              if (
-                elements.length ===
-                  0
-              ) {
-                try {
-                  const overpassDeadline =
-                    Date.now() +
-                    5000
-
-
-                  elements =
-                    await waitForSearch({
-                      promise:
-                        searchOverpassIntersection({
-                          streetA,
-                          streetB,
-
-                          west:
-                            searchOptions.west,
-
-                          north:
-                            searchOptions.north,
-
-                          east:
-                            searchOptions.east,
-
-                          south:
-                            searchOptions.south,
-
-                          deadline:
-                            overpassDeadline,
-                        }),
-
-                      deadline:
-                        overpassDeadline,
-
-                      signal:
-                        requestController.signal,
-                    })
-                }
-                catch (
-                  error
-                ) {
-                  if (
-                    error?.name ===
-                      'AbortError'
-                  ) {
-                    throw error
-                  }
-
-
-                  console.warn(
-                    'LOCATION SEARCH · OVERPASS INTERSECTION FAILED:',
-                    String(
-                      error?.message ||
-                      error
-                    )
-                  )
-                }
-              }
-
+                elements = await Promise.any(providers.map(run => waitForSearch({promise:Promise.resolve().then(run),deadline,signal:requestController.signal}).then(result=>{
+                  if (!Array.isArray(result) || !result.length) throw new Error('No verified intersection')
+                  return result
+                })))
+              } catch { elements = [] }
 
               if (
                 elements.length >
