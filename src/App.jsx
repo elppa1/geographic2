@@ -8,6 +8,7 @@ import {
 import GeographicMap from './map/GeographicMap.jsx'
 import drainUnitOriginal from './assets/drain-unit-original.png'
 import progainsOriginal from './assets/progains-original.jpg'
+import pureHomeLogo from './assets/pure-home-logo.png'
 import policeMapIcon from './assets/police-map-icon.png'
 import fireMapIcon from './assets/fire-map-icon.png'
 import ttcMapIcon from './assets/ttc-map-icon.png'
@@ -2958,8 +2959,8 @@ function GeographicApp() {
           .tg-howto-update { margin-top: 8px !important; font-size: 10px !important; font-weight: 800; }
           .tg-howto-sponsor { text-align: center; border-bottom: 1px solid rgba(0,0,0,.12); padding: 10px 0; }
           .tg-howto-sponsor-label { font-size: 9px; font-weight: 800; letter-spacing: .13em; }
-          .tg-howto-sponsor-logos { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 6px; }
-          .tg-howto-sponsor-logos > a { display: flex; width: 185px; height: 80px; align-items: center; justify-content: center; flex: 0 0 auto; }
+          .tg-howto-sponsor-logos { display: flex; justify-content: center; align-items: center; flex-wrap: nowrap; gap: 8px 12px; margin-top: 6px; }
+          .tg-howto-sponsor-logos > a { display: flex; width: 185px; min-width: 0; height: 80px; align-items: center; justify-content: center; flex: 0 1 185px; }
           .tg-howto-sponsor-logos img { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; }
           .tg-howto-sponsor-logos a[href="https://drainunit.com/"] img { max-height: 61px; }
           .tg-howto-inquiries { margin-top: 7px; font-size: 10px; font-weight: 700; letter-spacing: 0; overflow-wrap: anywhere; }
@@ -3023,7 +3024,7 @@ function GeographicApp() {
             .tg-howto-panel .tg-howto-sponsor { flex: 0 0 auto; min-height: 0; padding: 8px 0 6px !important; }
             .tg-howto-panel .tg-howto-sponsor-label { font-size: 9px; }
             .tg-howto-panel .tg-howto-sponsor-logos { gap: 3px 8px; margin-top: 2px; flex-wrap: nowrap; }
-            .tg-howto-panel .tg-howto-sponsor-logos > a { width: min(38vw, 120px); height: 42px; }
+            .tg-howto-panel .tg-howto-sponsor-logos > a { width: min(30vw, 120px); min-width: 0; flex: 0 1 120px; height: 42px; }
             .tg-howto-panel .tg-howto-sponsor-logos a[href="https://drainunit.com/"] img { max-height: 35px; }
             .tg-howto-panel .tg-howto-inquiries { margin-top: 4px; font-size: 9px; }
             .tg-howto-panel .howto-actions {
@@ -4084,6 +4085,9 @@ function GeographicApp() {
                 </a>
                 <a href="https://progains.ca/" target="_blank" rel="noopener noreferrer" aria-label="Visit ProGains">
                   <img src={progainsOriginal} alt="ProGains — High Protein Ice Cream" />
+                </a>
+                <a href="https://purehomehousecleaningservicestoronto.ca/" target="_blank" rel="noopener noreferrer" aria-label="Visit Pure Home Cleaning Services">
+                  <img src={pureHomeLogo} alt="Pure Home Cleaning Services" />
                 </a>
               </div>
               <div className="tg-howto-inquiries"><span className="tg-howto-inquiries-label">INQUIRIES:</span>{' '}<a href="mailto:elppa.engineering@gmail.com">elppa.engineering@gmail.com</a></div>
