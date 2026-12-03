@@ -113,15 +113,9 @@ function getUpstreamUrl({
 function getSourceEditionDate(
   html
 ) {
-  const match =
-    String(
-      html ||
-      ''
-    )
-      .match(
-        /\bDAILY\s+EDITION\s+(\d{4})[.\/-](\d{2})[.\/-](\d{2})\b/i
-      )
-
+  const text = String(html || '')
+  const match = text.match(/<[^>]*\bid=["']mast-date["'][^>]*>\s*(\d{4})[.\/-](\d{2})[.\/-](\d{2})\s*</i) ||
+    text.replace(/<[^>]*>/g, ' ').match(/\bDAILY\s+EDITION\s+(\d{4})[.\/-](\d{2})[.\/-](\d{2})\b/i)
 
   if (
     !match

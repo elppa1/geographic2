@@ -24359,6 +24359,17 @@ function AdminRoom() {
                   )}
 
 
+                  {scraperResult?.nowServingDiagnostics && (
+                    <div className="admin-record-meta" style={{ marginTop: '10px' }}>
+                      SOURCE EDITION · {scraperResult.nowServingDiagnostics.latestEdition} · PAGES OK · {scraperResult.nowServingDiagnostics.pages.length}/7
+                      {Date.now() - Date.parse(scraperResult.nowServingDiagnostics.latestEdition + 'T12:00:00Z') > 3 * 86400000 && (
+                        <div style={{ color: '#b45309' }}>SOURCE IS STALE · Older leads are backfilled; new openings require a fresh upstream edition.</div>
+                      )}
+                      {scraperResult.nowServingDiagnostics.errors.map(message => <div key={message}>PAGE FAILED · {message}</div>)}
+                      <div>ALREADY PROCESSED · {scraperResult.processed || 0} · DUPLICATES · {scraperResult.duplicate || 0} · TOO OLD · {scraperResult.tooOld || 0}</div>
+                    </div>
+                  )}
+
                   {scraperResult && (
                     <div
                       className="admin-record-meta"

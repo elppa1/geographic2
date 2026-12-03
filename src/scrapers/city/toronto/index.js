@@ -594,8 +594,9 @@ export async function runTorontoNewsScraper() {
 //
 // ============================================================
 
-export function runTorontoNewScraper() {
-  return runReviewScraper({
+export async function runTorontoNewScraper() {
+  let diagnostics = null
+  const result = await runReviewScraper({
     city:
       'toronto',
 
@@ -606,7 +607,11 @@ export function runTorontoNewScraper() {
       'nowserving-restaurant-leads',
 
     scrape:
-      scrapeNowServingNew,
+      async () => {
+        const records = await scrapeNowServingNew()
+        diagnostics = records.nowServingDiagnostics
+        return records
+      },
 
     maxAgeDays:
       180,
@@ -614,4 +619,5 @@ export function runTorontoNewScraper() {
     includeUndated:
       true,
   })
+  return { ...result, nowServingDiagnostics: diagnostics }
 }

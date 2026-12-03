@@ -296,7 +296,7 @@ function getSourceFirstSeenLabel(
 ) {
   const text =
     cleanText(
-      container?.textContent
+      container?.querySelector('.tk-freshness')?.textContent || container?.textContent
     )
 
 
@@ -496,9 +496,13 @@ function getCuisine(
   }
 
 
+  const badges = Array.from(container.querySelectorAll('.tk-badge'))
+    .map(node => cleanText(node.textContent)).filter(Boolean)
+  if (badges.length) return badges.join(' / ').slice(0, 80)
+
   const explicit =
     container.querySelector(
-      '[data-cuisine], .cuisine, [class*="cuisine"]'
+      '.tk-badge, [data-cuisine], .cuisine, [class*="cuisine"]'
     )
 
 
@@ -877,24 +881,20 @@ async function fetchNowServingRecords(
   }
 
 
-  const sourceDate =
-    payload.sourceEditionDate
-      ? new Date(
-          `${payload.sourceEditionDate}T12:00:00`
-        )
-      : (
-          payload.fetchedAt
-            ? new Date(
-                payload.fetchedAt
-              )
-            : new Date()
-        )
-
-
-  return parseNowServingHtml(
-    payload.html,
-    sourceDate
-  )
+  const document = new DOMParser().parseFromString(payload.html, 'text/html')
+  const rawDate = cleanText(document.querySelector('#mast-date, .mast-date')?.textContent)
+    .replace(/[.\/]/g, '-')
+  const edition = rawDate || String(payload.sourceEditionDate || '')
+  const sourceDate = /^\d{4}-\d{2}-\d{2}$/.test(edition)
+    ? new Date(`${edition}T12:00:00`) : new Date(NaN)
+  if (Number.isNaN(sourceDate.getTime()) || toDateOnly(sourceDate) !== edition) {
+    throw new Error('NOWSERVING SOURCE EDITION DATE MISSING OR INVALID')
+  }
+  const records = parseNowServingHtml(payload.html, sourceDate)
+  const listingCount = document.querySelectorAll('a[href^="/r/"], a[href*="nowservingto.com/r/"]').length
+  if (!records.length && listingCount) throw new Error('NOWSERVING LISTINGS FOUND BUT NONE PARSED')
+  if (!records.length) throw new Error('NOWSERVING NO LISTINGS FOUND — CHECK SOURCE PAGE')
+  return { records, edition, listingCount }
 }
 
 
@@ -1014,71 +1014,27 @@ function mergeByExternalId(
 
 
 export async function scrapeNowServingNew() {
-  const currentRecords =
-    await fetchNowServingRecords(
-      SOURCE.url
-    )
-
-
-  const referenceDate =
-    new Date()
-
-
-  const districtRecords =
-    []
-
-
-  for (
-    const district of
-      NOWSERVING_DISTRICTS
-  ) {
+  const currentRecords = []
+  const districtRecords = []
+  const pages = []
+  const errors = []
+  const referenceDate = new Date()
+  for (const district of ['', ...NOWSERVING_DISTRICTS]) {
+    const label = district || 'new'
+    const url = district ? SOURCE.url + '?district=' + encodeURIComponent(district) : SOURCE.url
     try {
-      const districtUrl =
-        (
-          SOURCE.url +
-          '?district=' +
-          encodeURIComponent(
-            district
-          )
-        )
-
-
-      const records =
-        await fetchNowServingRecords(
-          districtUrl
-        )
-
-
-      districtRecords.push(
-        ...records
-          .filter(
-            (
-              record
-            ) =>
-              isWithinBackfillWindow(
-                record,
-                referenceDate
-              )
-          )
-      )
-    }
-    catch (
-      error
-    ) {
-      // Current discovery and the remaining district pages should
-      // still work if one district is temporarily unavailable.
-      console.warn(
-        `NOWSERVING DISTRICT BACKFILL FAILED · ${district}:`,
-        error
-      )
+      const result = await fetchNowServingRecords(url)
+      pages.push({ page: label, edition: result.edition, found: result.records.length })
+      const eligible = result.records.filter(record => isWithinBackfillWindow(record, referenceDate))
+      ;(district ? districtRecords : currentRecords).push(...eligible)
+    } catch (error) {
+      const message = `${label}: ${error?.message || error}`
+      errors.push(message)
+      console.warn('NOWSERVING PAGE FAILED:', message)
     }
   }
-
-
-  // District pages provide the deeper history. Current /new is merged
-  // last so its freshest copy wins when a restaurant appears in both.
-  return mergeByExternalId([
-    ...districtRecords,
-    ...currentRecords,
-  ])
+  if (!pages.length) throw new Error('NOWSERVING ALL PAGES FAILED · ' + errors.join(' · '))
+  const records = mergeByExternalId([...districtRecords, ...currentRecords])
+  records.nowServingDiagnostics = { pages, errors, latestEdition: pages.map(p => p.edition).sort().at(-1) }
+  return records
 }
