@@ -1,39 +1,25 @@
-// Toronto Fire CAD call-type exclusion policy.
-// Match the OFFICIAL incident classification, never the free-text description,
-// alarm level or responding unit types. Keep higher-alarm fire handling intact.
-const excludedFireType = /^(?:fire[\s-]*alarm[\s\-/:]*check[\s-]*calls?|check[\s-]*calls?|water[\s-]*problems?|haz[\s-]*mat(?:erials)?|hazardous[\s-]*materials?|elevator[\s-]*rescues?|rescue[\s\-/:]*elevators?)\b/i
+// Fire newsroom admission only. Never use this policy to hide published pins.
+// Match structured CAD classification, not descriptions or responding units.
+const fireKinds = /\b(?:residential|commercial|industrial|high rise|highrise|vehicle|car|truck|subway|ttc|structure|building|apartment|house|dwelling|institutional)\b/
+const minor = /\b(?:alarm|check|investigation|medical|assistance|water|hazmat|hazardous|elevator|rescue|rubbish|garbage|outdoor|carbon monoxide|smoke|false|unknown)\b/
+const normalize = value => String(value || '').toLowerCase().replace(/[–—−_\-/:]+/g, ' ').replace(/\s+/g, ' ').trim()
+const alarm = value => Number(String(value ?? '').match(/\d+/)?.[0] || 0)
 
 export function isExcludedTorontoFireCall(record) {
   if (!record || typeof record !== 'object') return false
-
-  const provenance = String([
-    record.sourceKey,
-    record.source,
-    record.scraperSource,
-    record.newsroomSource,
-    record.origin,
-  ].filter(Boolean).join(' ')).toLowerCase()
-  const category = String(record.category || '').trim().toLowerCase()
-  const officialFire = /\bfire\b|toronto-fire/.test(provenance)
-  // Never apply the Fire-only policy to explicitly non-Fire records.
-  if (category && category !== 'fire' && !officialFire) return false
-  if (record.sourceKey && record.sourceKey !== 'fire' && !officialFire && category !== 'fire') return false
-
-  // Incident types are authoritative where available. Only inspect titles
-  // for older Fire records that were stored without an incident-type field.
-  const incidentType = String(
-    record.fireIncidentType ||
-    record.incidentType ||
-    record.incomingRecord?.fireIncidentType ||
-    record.incomingRecord?.incidentType ||
-    ''
-  ).trim()
-  if (incidentType) return excludedFireType.test(incidentType.replace(/[–—−]/g, '-'))
-
-  if (category !== 'fire' && !officialFire) return false
-
-  // Legacy official Fire headlines start with their incident classification.
-  // No matching against the rest of the title or the description.
-  const titleType = String(record.title || '').trim()
-  return excludedFireType.test(titleType.replace(/[–—−]/g, '-'))
+  const provenance = normalize([record.sourceKey, record.source, record.scraperSource, record.newsroomSource, record.origin].filter(Boolean).join(' '))
+  const category = normalize(record.category)
+  if (record.sourceKey && record.sourceKey !== 'fire') return false
+  if (category && category !== 'fire') return false
+  const official = category === 'fire' || /\bfire\b/.test(provenance)
+  const incoming = record.incomingRecord || {}
+  const type = normalize(incoming.fireIncidentType || incoming.incidentType || record.fireIncidentType || record.incidentType)
+  if (!official && !type) return false
+  if (!official && (category || provenance)) return false
+  if (Math.max(alarm(record.alarmLevel), alarm(record.fireAlarmLevel), alarm(incoming.alarmLevel), alarm(incoming.fireAlarmLevel)) >= 2) return false
+  // Legacy review cards may lack the structured type. Only use the headline prefix.
+  const classification = type || normalize(String(record.title || '').split(/\s+[–—-]\s+|\s+at\s+/i)[0])
+  if (minor.test(classification)) return true
+  if (/\bexplosion\b/.test(classification)) return false
+  return !( /\bfire\b/.test(classification) && fireKinds.test(classification) )
 }

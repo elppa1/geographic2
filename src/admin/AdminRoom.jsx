@@ -11038,15 +11038,6 @@ function AdminRoom() {
         )
 
 
-      // Retroactive Fire call-type rejection. Only four named official CAD
-      // incident classifications are excluded; preserve all Fire escalation
-      // acknowledgements and every other newsroom source unchanged.
-      for (const record of torontoReview) {
-        if (isExcludedTorontoFireCall(record)) {
-          markScraperRecordProcessed(record, 'rejected')
-        }
-      }
-
       // Keep the normal TTC reconciliation; remove only excluded cached
       // Fire calls once the server has returned a valid pending snapshot.
       let nextTorontoReview = keepOnlyServerPendingTtcReviews(
@@ -11085,7 +11076,6 @@ function AdminRoom() {
 
 
       const autoAck = []
-      const autoRejectFire = []
 
 
       incoming.forEach(
@@ -11112,7 +11102,6 @@ function AdminRoom() {
           // types, even after the incoming Fire feed was filtered. Reject
           // the specific Fire card without touching any real fire UPDATE.
           if (isExcludedTorontoFireCall(serverRecord)) {
-            if (queueId) autoRejectFire.push(queueId)
             return
           }
 
@@ -11368,26 +11357,6 @@ function AdminRoom() {
       setAllNewsReviewItems(
         nextAllReview
       )
-
-
-      if (autoRejectFire.length > 0) {
-        try {
-          const response = await fetch(PERSISTENT_NEWSROOM_ACK_ENDPOINT, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
-            },
-            body: JSON.stringify({
-              ids: autoRejectFire,
-              outcome: 'auto-rejected-fire-call-type',
-            }),
-          })
-          if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        } catch (error) {
-          console.warn('TORONTO FIRE · SERVER AUTO-REJECT FAILED:', error)
-        }
-      }
 
 
       if (

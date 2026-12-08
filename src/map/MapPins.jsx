@@ -31,7 +31,6 @@ import {
   newsRecordIsLocallyRetained,
 } from '../newsPolicy.js'
 
-import { isExcludedTorontoFireCall } from '../fireCallFilter.js'
 
 
 const PUBLISHED_NEWS_ENDPOINT =
@@ -13301,7 +13300,6 @@ function MapPins({
                 cityKey
               )
           )
-          .filter((pin) => !isExcludedTorontoFireCall(pin))
           .filter(
             (pin) =>
               newsRecordMatchesHistoryRange({

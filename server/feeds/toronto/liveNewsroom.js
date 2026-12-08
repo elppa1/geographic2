@@ -1529,80 +1529,35 @@ async function addEvent({
 }
 
 
-// Retroactive, idempotent Fire CAD category cleanup. This acts only on
-// four unwanted call classifications. It intentionally does not change
-// Fire's UPDATE detection, peak alarm reconciliation, or acknowledgement flow.
+// Reject only unapproved minor Fire leads; never alter public history.
 async function autoRejectExcludedFireCalls() {
   const now = new Date().toISOString()
   const changedEvents = []
-  const archivedPins = []
-  let changedSources = 0
-
-  for (const [id, source] of Object.entries(store.sources.fire || {})) {
-    if (!isExcludedTorontoFireCall(source)) continue
-    if (source.lastEditorialAction === 'auto-rejected-fire-call-type' &&
-        source.published === false) continue
-    store.sources.fire[id] = {
-      ...source,
-      published: false,
-      lastEditorialAction: 'auto-rejected-fire-call-type',
-      lastEditorialActionAt: now,
-    }
-    changedSources++
-  }
-
-  store.events = store.events.map((event) => {
+  const publishedIds = new Set(Object.values(store.publishedNews || {})
+    .filter(record => record?.active !== false && cleanText(record?.category).toLowerCase() === 'fire')
+    .map(record => cleanText(record.externalId)))
+  store.events = store.events.map(event => {
     if (event.sourceKey !== 'fire' || event.status !== 'pending' ||
         !isExcludedTorontoFireCall(event)) return event
-    const rejected = {
-      ...event,
-      active: false,
-      status: 'acked',
-      reviewStatus: 'rejected',
-      outcome: 'auto-rejected-fire-call-type',
-      ackedAt: now,
+    const source = store.sources.fire?.[event.externalId]
+    // Never reject a pending escalation or a lead with a newer eligible version.
+    if (source && !isExcludedTorontoFireCall(source)) return event
+    if (source && !source.published && !publishedIds.has(cleanText(event.externalId))) {
+      store.sources.fire[event.externalId] = {
+        ...source, lastEditorialAction: 'auto-rejected-fire-call-type', lastEditorialActionAt: now,
+      }
     }
+    const rejected = { ...event, active: false, status: 'acked', reviewStatus: 'rejected',
+      outcome: 'auto-rejected-fire-call-type', ackedAt: now }
     changedEvents.push(rejected)
     return rejected
   })
-
-  for (const [identity, published] of Object.entries(store.publishedNews || {})) {
-    if (published?.active === false) continue
-    const source = store.sources.fire?.[published?.externalId]
-    if (!isExcludedTorontoFireCall(published) &&
-        !(source && isExcludedTorontoFireCall(source))) continue
-    const archived = {
-      ...published,
-      active: false,
-      archivedAt: now,
-      archiveReason: 'auto-rejected-fire-call-type',
-      serverUpdatedAt: now,
-    }
-    store.publishedNews[identity] = archived
-    archivedPins.push(archived)
-  }
-
-  if (!changedEvents.length && !archivedPins.length && !changedSources) return
+  if (!changedEvents.length) return
   await persistStore()
   for (const event of changedEvents) {
-    await appendLedgerEvent({
-      eventType: 'editorial-action',
-      outcome: 'auto-rejected-fire-call-type',
-      record: event,
-    })
+    await appendLedgerEvent({ eventType: 'editorial-action', outcome: 'auto-rejected-fire-call-type', record: event })
   }
-  for (const record of archivedPins) {
-    await appendLedgerEvent({
-      eventType: 'published-news-archived',
-      outcome: 'auto-rejected-fire-call-type',
-      record,
-    })
-  }
-  console.log('FIRE CALL FILTER · automatically rejected/archived:', {
-    pending: changedEvents.length,
-    published: archivedPins.length,
-    sourceRecords: changedSources,
-  })
+  console.log('FIRE CALL FILTER · automatically rejected:', changedEvents.length)
 }
 
 // ============================================================
@@ -5362,24 +5317,8 @@ function fireLocationPieces(
 
 
 
-function fireIncidentShouldBeReviewed({
-  incidentType,
-}) {
-  const type =
-    cleanText(
-      incidentType
-    )
-
-
-  return !(
-    /^medical\b/i.test(
-      type
-    ) ||
-    /^alarm single source\b/i.test(
-      type
-    ) ||
-    isExcludedTorontoFireCall({ incidentType: type })
-  )
+function fireIncidentShouldBeReviewed({ incidentType, alarmLevel }) {
+  return !isExcludedTorontoFireCall({ sourceKey: 'fire', incidentType, alarmLevel })
 }
 
 
@@ -6344,6 +6283,10 @@ async function syncFire() {
     seenIds.add(
       record.externalId
     )
+    const previous = store.sources.fire?.[record.externalId]
+    const peak = Math.max(fireAlarmLevelNumber(previous?.alarmLevel),
+      fireAlarmLevelNumber(record.alarmLevel))
+    if (peak > fireAlarmLevelNumber(record.alarmLevel)) record.alarmLevel = String(peak)
 
 
     const result =
@@ -6901,30 +6844,9 @@ async function upsertPublishedNewsRecord({
       : null
 
 
-  const incomingHasOfficialFireType = Boolean(
-    cleanText(record?.incidentType || record?.fireIncidentType)
-  )
-  const rejectedFireCall =
-    isExcludedTorontoFireCall(record) ||
-    (!incomingHasOfficialFireType && existing &&
-      isExcludedTorontoFireCall(existing))
-
-  const normalized =
-    normalizePublishedNewsRecord({
-      record: rejectedFireCall
-        ? { ...record, active: false }
-        : record,
-      existing,
-
-      active:
-        rejectedFireCall || record?.active === false
-          ? false
-          : true,
-
-      archiveReason: rejectedFireCall
-        ? 'auto-rejected-fire-call-type'
-        : archiveReason,
-    })
+  const normalized = normalizePublishedNewsRecord({
+    record, existing, active: record?.active !== false, archiveReason,
+  })
 
 
   const previous =
